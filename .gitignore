@@ -1,0 +1,28 @@
+# Compilado
+target/
+*.class
+
+# IDE
+.vscode/
+.settings/
+.project
+.classpath
+.factorypath
+
+# Logs
+logs/
+*.log
+
+# Certificados (datos sensibles)
+certs/*.jks
+certs/*.cer
+certs/keys/*.pem
+
+# Configuración con datos sensibles
+config/application.properties
+!config/application.properties.example
+
+# Archivos del sistema
+.DS_Store
+Thumbs.db
+*.tmp
