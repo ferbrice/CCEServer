@@ -22,38 +22,38 @@ public class TestClient {
         System.out.println("=========================================");
         System.out.println("   Cliente de Pruebas CCEServer");
         System.out.println("=========================================");
-        
+
         try {
             ConfigLoader config = ConfigLoader.getInstance();
-            
+
             int port = config.getServerPort();
             String endpoint = config.getServerEndpoint();
             String targetUrl = "https://localhost:" + port + endpoint;
             boolean signatureEnabled = config.isSignatureValidationEnabled();
             boolean mtlsEnabled = config.isMtlsEnabled();
-            
+
             System.out.println("Servidor objetivo: " + targetUrl);
             System.out.println("Validación de firmas: " + (signatureEnabled ? "HABILITADA" : "DESHABILITADA"));
             System.out.println("mTLS habilitado: " + (mtlsEnabled ? "SÍ" : "NO"));
             System.out.println();
-            
+
             // Crear validador de firmas (usa las llaves PEM)
             SignatureValidator signatureValidator = new SignatureValidator();
-            
+
             // Configurar SSL para mTLS
             SSLContext sslContext = createSSLContext(config, mtlsEnabled);
             HttpsURLConnection.setDefaultSSLSocketFactory(sslContext.getSocketFactory());
             HttpsURLConnection.setDefaultHostnameVerifier((hostname, session) -> true);
-            
+
             System.out.println("=========================================");
             System.out.println("   Ejecutando Pruebas");
             System.out.println("=========================================");
-            
+
             testFlow(targetUrl, signatureValidator, signatureEnabled, "Echo Test", getEchoTestPayload());
             testFlow(targetUrl, signatureValidator, signatureEnabled, "Sign On", getSignOnPayload());
             testFlow(targetUrl, signatureValidator, signatureEnabled, "Consulta de Cuenta", getAccountQueryPayload());
             testFlow(targetUrl, signatureValidator, signatureEnabled, "Transferencia", getTransferPayload());
-            
+
             System.out.println("\n=========================================");
             System.out.println("   Pruebas Completadas");
             System.out.println("=========================================");
@@ -81,9 +81,9 @@ public class TestClient {
             caCert = (X509Certificate) cf.generateCertificate(fis);
         }
         
-        // Crear TrustStore
-        KeyStore trustStore = KeyStore.getInstance(KeyStore.getDefaultType());
-        trustStore.load(null, null);
+        // CORRECCIÓN CRÍTICA: Inicializar el TrustStore PKCS12 en memoria de forma segura para la JDK
+        KeyStore trustStore = KeyStore.getInstance("PKCS12");
+        trustStore.load(null, new char[0]); // Se usa un array vacío en vez de null para evitar IOException
         trustStore.setCertificateEntry("ca-root", caCert);
         
         // Agregar CA Intermedia si existe
@@ -93,7 +93,7 @@ public class TestClient {
             try (FileInputStream fis = new FileInputStream(caIntermediateFile)) {
                 X509Certificate caIntermediate = (X509Certificate) cf.generateCertificate(fis);
                 trustStore.setCertificateEntry("ca-intermediate", caIntermediate);
-                System.out.println("CA Intermedia agregada al truststore");
+                System.out.println("CA Intermedia agregada al truststore de pruebas");
             }
         }
         
@@ -110,7 +110,8 @@ public class TestClient {
             if (clientKeystoreFile.exists()) {
                 System.out.println("Usando keystore del cliente: " + clientKeystorePath);
                 
-                KeyStore clientKeyStore = KeyStore.getInstance("JKS");
+                // Cargar almacén del cliente en formato PKCS12 (.p12)
+                KeyStore clientKeyStore = KeyStore.getInstance("PKCS12");
                 try (FileInputStream fis = new FileInputStream(clientKeystoreFile)) {
                     clientKeyStore.load(fis, config.getClientKeystorePassword().toCharArray());
                 }
@@ -119,7 +120,7 @@ public class TestClient {
                 kmf.init(clientKeyStore, config.getClientKeystorePassword().toCharArray());
                 keyManagers = kmf.getKeyManagers();
                 
-                System.out.println("KeyManager del cliente configurado para mTLS");
+                System.out.println("KeyManager del cliente configurado para mTLS (PKCS12)");
             } else {
                 System.err.println("Keystore del cliente no encontrado: " + clientKeystorePath);
                 System.err.println("Ejecute generate-certs.cmd para generarlo");
@@ -128,25 +129,26 @@ public class TestClient {
             System.out.println("mTLS deshabilitado - no se envía certificado de cliente");
         }
         
-        // 3. Crear SSLContext
-        SSLContext sslContext = SSLContext.getInstance("TLSv1.2");
+        // 3. Crear SSLContext negociando dinámicamente la versión más alta (soportando TLSv1.2 y TLSv1.3)
+        SSLContext sslContext = SSLContext.getInstance("TLS");
         sslContext.init(keyManagers, tmf.getTrustManagers(), null);
         
-        System.out.println("TrustStore creado con CA: " + caCertPath);
+        System.out.println("TrustStore creado exitosamente con CAs desde: " + caCertPath);
         
         return sslContext;
     }
-
-    private static void testFlow(String targetUrl, SignatureValidator signatureValidator, boolean signatureEnabled, String name, String payloadJson) throws Exception {
+    
+    private static void testFlow(String targetUrl, SignatureValidator signatureValidator, boolean signatureEnabled,
+            String name, String payloadJson) throws Exception {
         System.out.println("\n-----------------------------------------");
         System.out.println(" Probando Flujo: " + name);
         System.out.println("-----------------------------------------");
-        
+
         // Codificar payload
         String encodedPayload = Base64UrlCodec.encodeToString(payloadJson);
         String protectedHeader = signatureValidator.getProtectedHeader();
         String signature;
-        
+
         if (signatureEnabled) {
             // Generar firma real usando las llaves PEM
             signature = signatureValidator.generateSignature(encodedPayload, protectedHeader);
@@ -156,15 +158,15 @@ public class TestClient {
             signature = "dummy_signature_for_testing";
             System.out.println("Usando firma dummy (validación deshabilitada)");
         }
-        
+
         Map<String, String> requestEnvelope = new HashMap<>();
         requestEnvelope.put("payload", encodedPayload);
         requestEnvelope.put("protected", protectedHeader);
         requestEnvelope.put("signature", signature);
-        
+
         String requestBody = gson.toJson(requestEnvelope);
         System.out.println("Enviando Request...");
-        
+
         URL url = new URL(targetUrl);
         HttpsURLConnection conn = (HttpsURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
@@ -172,15 +174,15 @@ public class TestClient {
         conn.setDoOutput(true);
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(30000);
-        
+
         try (OutputStream os = conn.getOutputStream()) {
             os.write(requestBody.getBytes("UTF-8"));
             os.flush();
         }
-        
+
         int status = conn.getResponseCode();
         System.out.println("HTTP Status: " + status);
-        
+
         InputStream is = (status >= 200 && status < 300) ? conn.getInputStream() : conn.getErrorStream();
         StringBuilder responseBuilder = new StringBuilder();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(is, "UTF-8"))) {
@@ -189,10 +191,10 @@ public class TestClient {
                 responseBuilder.append(line);
             }
         }
-        
+
         String responseBody = responseBuilder.toString();
         System.out.println("Respuesta: " + responseBody);
-        
+
         if (status == 200) {
             // Verificar firma de la respuesta
             try {
@@ -201,11 +203,12 @@ public class TestClient {
                 String respPayload = responseEnvelope.get("payload");
                 String respProtected = responseEnvelope.get("protected");
                 String respSignature = responseEnvelope.get("signature");
-                
+
                 if (respPayload != null && signatureEnabled) {
-                    boolean signatureValid = signatureValidator.verifySignature(respPayload, respProtected, respSignature);
+                    boolean signatureValid = signatureValidator.verifySignature(respPayload, respProtected,
+                            respSignature);
                     System.out.println("Firma de respuesta válida: " + (signatureValid ? "SÍ" : "NO"));
-                    
+
                     String decodedPayload = Base64UrlCodec.decodeToString(respPayload);
                     System.out.println("Payload decodificado: " + decodedPayload);
                 }
